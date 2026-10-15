@@ -145,6 +145,7 @@ def main():
     team.add_argument('--cache', type=Path, default=Path('outputs/team'))
     team.add_argument('--config', type=Path, default=Path(__file__).resolve().parent.parent/'configs/recording_0.json')
     team.add_argument('--port', type=int, default=8767)
+    team.add_argument('--assignment', type=Path, help='Worker assignment file; limits the server to those MCAPs')
     team.add_argument('--vision', action='store_true', help='Optional pretrained camera detector; requires torch/torchvision')
     account = commands.add_parser('team-user')
     account.add_argument('username')
@@ -153,8 +154,36 @@ def main():
     te.add_argument('--cache', type=Path, default=Path('outputs/team'))
     te.add_argument('--record', required=True)
     te.add_argument('--destination', required=True, type=Path)
+    package = commands.add_parser('team-worker-package')
+    package.add_argument('--worker', required=True)
+    package.add_argument('--recording', action='append', required=True, help='Exact MCAP filename; repeat for each assignment')
+    package.add_argument('--data', required=True, type=Path)
+    package.add_argument('--cache', type=Path, default=Path('outputs/team'))
+    package.add_argument('--destination', required=True, type=Path)
+    package.add_argument('--include-mcaps', action='store_true')
+    package.add_argument('--zip', action='store_true')
+    result_export = commands.add_parser('team-results-export')
+    result_export.add_argument('--project', type=Path, default=Path('.'))
+    result_export.add_argument('--destination', required=True, type=Path)
+    result_import = commands.add_parser('team-results-import')
+    result_import.add_argument('bundle', type=Path)
+    result_import.add_argument('--cache', type=Path, default=Path('outputs/team'))
+    result_import.add_argument('--apply', action='store_true')
     args = parser.parse_args()
-    if args.command == 'team-user':
+    if args.command == 'team-worker-package':
+        from .portable import make_worker_package
+        result=make_worker_package(Path.cwd(),args.cache,args.data,args.destination,args.worker,args.recording,args.include_mcaps,args.zip)
+        print(f'Worker package created: {result}')
+    elif args.command == 'team-results-export':
+        from .portable import export_worker_results
+        count=export_worker_results(args.project,args.destination)
+        print(f'Exported {count} changed frame reviews to {args.destination}')
+    elif args.command == 'team-results-import':
+        from .portable import import_worker_results
+        result=import_worker_results(args.bundle,args.cache,args.apply)
+        print(json.dumps(result,indent=2))
+        if not args.apply:print('Dry run only. Repeat with --apply after checking this report.')
+    elif args.command == 'team-user':
         import getpass
         from .team_store import TeamStore
         password = getpass.getpass('New password (at least 12 characters): ')
@@ -172,7 +201,12 @@ def main():
         if args.vision:
             from .vision import CameraDetector
             detector = CameraDetector(args.cache/'models')
-        uvicorn.run(create_app(args.directory,args.cache,args.config,detector),host='127.0.0.1',port=args.port,workers=1,proxy_headers=False)
+        recordings=None
+        if args.assignment:
+            from .portable import load_assignment
+            assignment,recordings=load_assignment(args.assignment)
+            print(f"Worker {assignment['worker']}: {', '.join(recordings)}",flush=True)
+        uvicorn.run(create_app(args.directory,args.cache,args.config,detector,recordings),host='127.0.0.1',port=args.port,workers=1,proxy_headers=False)
     elif args.command == 'team-export':
         from .team import export_team
         export_team(args.cache,args.record,args.destination)

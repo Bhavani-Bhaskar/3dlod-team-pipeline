@@ -76,13 +76,20 @@ def triage(box,plane):
 
 
 class LazyCatalog:
-    def __init__(self,directory,cache,config,detector=None):
+    def __init__(self,directory,cache,config,detector=None,include_names=None):
         self.directory=Path(directory).resolve();self.cache=Path(cache).resolve()
         self.cfg=json.loads(Path(config).read_text());validate_config(self.cfg)
         self.cache.mkdir(parents=True,exist_ok=True)
         self.detector=detector;self.locks={};self.guard=threading.Lock()
         # Startup reads names/stat only: no MCAP data or proposals.
-        self.sources={hashlib.sha256(p.name.encode()).hexdigest()[:16]:p for p in sorted(self.directory.glob('*.mcap')) if not excluded(p)}
+        available={p.name:p for p in sorted(self.directory.glob('*.mcap')) if not excluded(p)}
+        if include_names is not None:
+            requested=[Path(name).name for name in include_names]
+            missing=[name for name in requested if name not in available]
+            if missing:raise FileNotFoundError('Assigned MCAP files not found in data folder: '+', '.join(missing))
+            paths=[available[name] for name in requested]
+        else:paths=list(available.values())
+        self.sources={hashlib.sha256(p.name.encode()).hexdigest()[:16]:p for p in paths}
 
     def lock(self,key):
         with self.guard:return self.locks.setdefault(key,threading.RLock())

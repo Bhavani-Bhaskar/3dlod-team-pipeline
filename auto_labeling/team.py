@@ -16,8 +16,8 @@ from .__main__ import write_json
 import numpy as np
 
 
-def create_app(directory,cache,config,detector=None):
-    catalog=LazyCatalog(directory,cache,config,detector)
+def create_app(directory,cache,config,detector=None,recordings=None):
+    catalog=LazyCatalog(directory,cache,config,detector,recordings)
     store=TeamStore(Path(cache)/'team.sqlite3')
     store.setup_token()
     pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='proposals')

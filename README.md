@@ -2,6 +2,7 @@
 
 For browser account management, frame locks, bulk editing and setup, start with
 [TEAM_SETUP.md](TEAM_SETUP.md). See [POINTPILLARS.md](POINTPILLARS.md) for training integration.
+For six-computer review packages and safe result merging, see [DISTRIBUTED_TEAM.md](DISTRIBUTED_TEAM.md).
 
 **For the new on-demand multi-user workflow, follow [TEAM_SETUP.md](TEAM_SETUP.md).**
 It adds recording selection, nearest camera images, accounts, claims, versioned
