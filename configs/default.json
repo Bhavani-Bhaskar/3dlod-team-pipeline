@@ -1,0 +1,89 @@
+{
+  "calibration_confirmed": false,
+  "sensor_to_processing": [
+    [
+      1,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      1,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      1,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      1
+    ]
+  ],
+  "roi_min": [
+    -60,
+    -40,
+    -5
+  ],
+  "roi_max": [
+    80,
+    40,
+    6
+  ],
+  "min_range": 0.5,
+  "max_range": 90,
+  "ego_min": null,
+  "ego_max": null,
+  "voxel_size": 0.12,
+  "ground": {
+    "threshold": 0.18,
+    "iterations": 180,
+    "max_tilt_degrees": 20,
+    "seed_max_z": -0.5,
+    "min_inliers": 100
+  },
+  "clustering": {
+    "eps": 0.55,
+    "range_scale": 0.008,
+    "max_eps": 1.0,
+    "min_samples": 5,
+    "min_points": 12
+  },
+  "box": {
+    "min_dimensions": [
+      0.15,
+      0.1,
+      0.2
+    ],
+    "max_dimensions": [
+      18,
+      6,
+      5
+    ]
+  },
+  "tracking": {
+    "stationary_sensor": false,
+    "max_distance": 2.5,
+    "max_gap_seconds": 0.5
+  },
+  "classes": [
+    "Pedestrian",
+    "Car",
+    "Bikes",
+    "Trees"
+  ],
+  "default_class": "Pedestrian",
+  "pedestrian_completion": {
+    "enabled": true,
+    "clearance": 0.03,
+    "max_extension": 1.2,
+    "max_height": 2.7,
+    "min_local_ground_points": 5
+  }
+}
