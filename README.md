@@ -2,6 +2,7 @@
 
 For browser account management, frame locks, bulk editing and setup, start with
 [TEAM_SETUP.md](TEAM_SETUP.md). See [POINTPILLARS.md](POINTPILLARS.md) for training integration.
+The local Pedestrian-only PointPillars prototype and administrator training panel are documented in [TRAINING.md](TRAINING.md).
 For six-computer review packages and safe result merging, see [DISTRIBUTED_TEAM.md](DISTRIBUTED_TEAM.md).
 
 **For the new on-demand multi-user workflow, follow [TEAM_SETUP.md](TEAM_SETUP.md).**

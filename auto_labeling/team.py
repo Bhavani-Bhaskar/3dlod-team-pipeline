@@ -13,12 +13,14 @@ from .team_store import TeamStore,Conflict
 from .review import validate_review
 from .live_export import materialize
 from .__main__ import write_json
+from .training_manager import TrainingManager
 import numpy as np
 
 
 def create_app(directory,cache,config,detector=None,recordings=None):
     catalog=LazyCatalog(directory,cache,config,detector,recordings)
     store=TeamStore(Path(cache)/'team.sqlite3')
+    training=TrainingManager(cache,Path(__file__).resolve().parents[1])
     store.setup_token()
     pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='proposals')
     jobs={};guard=threading.Lock();attempts={}
@@ -138,6 +140,30 @@ def create_app(directory,cache,config,detector=None,recordings=None):
     @app.get('/admin.js')
     def admin_script(request:Request):
         admin(request);return FileResponse(Path(__file__).with_name('admin.js'),media_type='application/javascript')
+
+    @app.get('/training')
+    def training_page(request:Request):
+        admin(request);return FileResponse(Path(__file__).with_name('training.html'))
+
+    @app.get('/training.js')
+    def training_script(request:Request):
+        admin(request);return FileResponse(Path(__file__).with_name('training.js'),media_type='application/javascript')
+
+    @app.get('/api/training/audit')
+    def training_audit(request:Request):
+        admin(request);return training.audit()
+
+    @app.get('/api/training/status')
+    def training_status(request:Request):
+        admin(request);return training.status()
+
+    @app.post('/api/training/start')
+    async def training_start(request:Request):
+        admin(request);return training.start(await payload(request))
+
+    @app.post('/api/training/stop')
+    def training_stop(request:Request):
+        admin(request);return {'stopping':training.stop()}
 
     @app.post('/api/setup')
     async def setup(request:Request):

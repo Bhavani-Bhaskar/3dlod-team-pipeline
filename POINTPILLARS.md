@@ -1,8 +1,9 @@
 # Using the export with PointPillars
 
-The output is KITTI-style data, not a pretrained-model prediction file. It is not
-honest to promise that it will work perfectly with an unchanged PointPillars setup.
-Coordinate round-trip tests pass; a real OpenPCDet training run has not been run here.
+The output is KITTI-style data, not a pretrained-model prediction file. See
+[TRAINING.md](TRAINING.md) for the local PointPillars-style prototype, training
+panel, report format and hardware limits. The notes below still apply when moving
+the dataset to OpenPCDet or another production framework.
 
 ## Data path
 
