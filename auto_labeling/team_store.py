@@ -27,6 +27,13 @@ class TeamStore:
             CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,record TEXT,frame TEXT,revision INTEGER,name TEXT,at REAL,data TEXT);
             CREATE TABLE IF NOT EXISTS completions(record TEXT NOT NULL,frame TEXT NOT NULL,name TEXT NOT NULL,completed_at REAL NOT NULL,PRIMARY KEY(record,frame));
             CREATE TABLE IF NOT EXISTS account_creations(name TEXT PRIMARY KEY,created_by TEXT NOT NULL,created_at REAL NOT NULL);
+            CREATE TABLE IF NOT EXISTS box_propagations(record TEXT NOT NULL,target_frame TEXT NOT NULL,source_frame TEXT NOT NULL,
+                box_id TEXT NOT NULL,data TEXT NOT NULL,created_at REAL NOT NULL,PRIMARY KEY(record,target_frame,box_id));
+            CREATE TABLE IF NOT EXISTS tree_exemplar_audits(
+                candidate TEXT PRIMARY KEY, record TEXT NOT NULL, frame TEXT NOT NULL, box_id TEXT NOT NULL,
+                status TEXT NOT NULL, reviewer TEXT NOT NULL, reviewed_at REAL NOT NULL,
+                box_json TEXT NOT NULL, metrics_json TEXT NOT NULL, note TEXT NOT NULL DEFAULT ''
+            );
             ''')
             # This deliberately does not backfill earlier reviews. The leaderboard
             # begins when this version first opens the database.
@@ -184,7 +191,10 @@ class TeamStore:
 
     def counts(self):
         with self.connect() as db:
-            return {r['record']:dict(reviewed=r['done'],drafts=r['total']-r['done']) for r in db.execute("SELECT record,count(*) AS total,sum(CASE WHEN json_extract(data,'$.review_complete') THEN 1 ELSE 0 END) AS done FROM reviews GROUP BY record")}
+            return {r['record']:dict(reviewed=r['done'],drafts=r['total']-r['done']) for r in db.execute('''
+                SELECT reviews.record,count(*) AS total,sum(CASE WHEN json_extract(data,'$.review_complete')
+                AND NOT EXISTS(SELECT 1 FROM box_propagations p WHERE p.record=reviews.record AND p.target_frame=reviews.frame)
+                THEN 1 ELSE 0 END) AS done FROM reviews GROUP BY reviews.record''')}
 
     def member_progress(self):
         with self.connect() as db:
@@ -195,12 +205,51 @@ class TeamStore:
             by_record={}
             for row in db.execute('SELECT name,record,count(*) AS completed FROM completions GROUP BY name,record ORDER BY name,record'):
                 by_record.setdefault(row['name'],{})[row['record']]=row['completed']
-            for member in members:member['recordings']=by_record.get(member['name'],{})
+            pending={member['name']:0 for member in members};active={member['name']:0 for member in members}
+            for row in db.execute('SELECT record,frame,data FROM reviews'):
+                data=json.loads(row['data']);name=data.get('reviewer')
+                if name in pending and not data.get('review_complete'):
+                    pending[name]+=1
+            for row in db.execute('SELECT name FROM frame_claims WHERE expires>?',(time.time(),)):
+                if row['name'] in active:active[row['name']]+=1
+            for member in members:
+                member['recordings']=by_record.get(member['name'],{})
+                member['pending_frames']=pending.get(member['name'],0)
+                member['active_frames']=active.get(member['name'],0)
             return dict(started_at=start,total=sum(m['completed'] for m in members),members=members)
 
     def read(self,record,frame):
         with self.connect() as db:row=db.execute('SELECT * FROM reviews WHERE record=? AND frame=?',(record,frame)).fetchone()
         return (json.loads(row['data']),row['revision']) if row else (None,0)
+
+    def tree_audits(self):
+        """Return the separate human audit decisions for tree exemplars."""
+        with self.connect() as db:
+            rows=db.execute('SELECT * FROM tree_exemplar_audits').fetchall()
+        return {row['candidate']:{
+            'candidate':row['candidate'], 'record':row['record'], 'frame':row['frame'],
+            'box_id':row['box_id'], 'status':row['status'], 'reviewer':row['reviewer'],
+            'reviewed_at':row['reviewed_at'], 'box':json.loads(row['box_json']),
+            'metrics':json.loads(row['metrics_json']), 'note':row['note']
+        } for row in rows}
+
+    def save_tree_audit(self,candidate,record,frame,box_id,status,reviewer,box,metrics,note=''):
+        if status not in ('approved','rejected','pending'):
+            raise ValueError('Audit status must be approved, rejected or pending')
+        if not isinstance(note,str) or len(note)>2000:
+            raise ValueError('Audit note must be 2000 characters or fewer')
+        now=time.time()
+        with self.connect() as db:
+            db.execute('''INSERT INTO tree_exemplar_audits
+                (candidate,record,frame,box_id,status,reviewer,reviewed_at,box_json,metrics_json,note)
+                VALUES(?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(candidate) DO UPDATE SET record=excluded.record,frame=excluded.frame,
+                box_id=excluded.box_id,status=excluded.status,reviewer=excluded.reviewer,
+                reviewed_at=excluded.reviewed_at,box_json=excluded.box_json,
+                metrics_json=excluded.metrics_json,note=excluded.note''',
+                (candidate,record,frame,box_id,status,reviewer,now,
+                 json.dumps(box,separators=(',',':')),json.dumps(metrics,separators=(',',':')),note))
+        return {'candidate':candidate,'status':status,'reviewer':reviewer,'reviewed_at':now,'note':note}
 
     def save(self,record,frame,name,claim,revision,data):
         with self.connect() as db:
@@ -215,11 +264,56 @@ class TeamStore:
             db.execute('INSERT INTO audit(record,frame,revision,name,at,data) VALUES(?,?,?,?,?,?)',(record,frame,current+1,name,time.time(),encoded))
             if result.get('review_complete') and not was_complete:
                 db.execute('INSERT OR IGNORE INTO completions VALUES(?,?,?,?)',(record,frame,name,time.time()))
+            db.execute('DELETE FROM box_propagations WHERE record=? AND target_frame=?',(record,frame))
             return result
 
     def progress(self,record):
         with self.connect() as db:
-            return {r['frame']:json.loads(r['data'])['review_complete'] for r in db.execute('SELECT frame,data FROM reviews WHERE record=?',(record,))}
+            result={r['frame']:json.loads(r['data'])['review_complete'] for r in db.execute('SELECT frame,data FROM reviews WHERE record=?',(record,))}
+            for row in db.execute('SELECT DISTINCT target_frame FROM box_propagations WHERE record=?',(record,)):
+                result[row['target_frame']]=False
+            return result
+
+    @staticmethod
+    def _apply_carries(db,record,frame,actor):
+        rows=list(db.execute('SELECT data FROM box_propagations WHERE record=? AND target_frame=? ORDER BY created_at',(record,frame)))
+        if not rows:return None,0
+        saved=db.execute('SELECT revision,data FROM reviews WHERE record=? AND frame=?',(record,frame)).fetchone()
+        if saved is None:return None,0
+        from .box_carry import apply_carry_actions
+        data=json.loads(saved['data']);data,changed=apply_carry_actions(data,[json.loads(row['data']) for row in rows])
+        db.execute('DELETE FROM box_propagations WHERE record=? AND target_frame=?',(record,frame))
+        if not changed:return data,0
+        revision=saved['revision']+1;data.update(revision=revision,reviewer=actor,propagated_at=time.time())
+        encoded=json.dumps(data,allow_nan=False)
+        db.execute('UPDATE reviews SET revision=?,data=? WHERE record=? AND frame=?',(revision,encoded,record,frame))
+        db.execute('INSERT INTO audit(record,frame,revision,name,at,data) VALUES(?,?,?,?,?,?)',
+                   (record,frame,revision,'propagation:'+actor,time.time(),encoded))
+        return data,changed
+
+    def queue_carries(self,record,source_frame,target_frame,actions,actor):
+        """Queue temporal edits and immediately reopen an unlocked saved target."""
+        if not actions:return {'queued':0,'applied':0,'review':None}
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE');now=time.time()
+            for action in actions:
+                db.execute('INSERT OR REPLACE INTO box_propagations VALUES(?,?,?,?,?,?)',
+                    (record,target_frame,source_frame,action['box']['id'],json.dumps(action,allow_nan=False),now))
+            locked=db.execute('SELECT 1 FROM frame_claims WHERE record=? AND frame=? AND expires>?',(record,target_frame,now)).fetchone()
+            review,applied=(None,0) if locked else self._apply_carries(db,record,target_frame,actor)
+            queued=db.execute('SELECT count(*) FROM box_propagations WHERE record=? AND target_frame=?',(record,target_frame)).fetchone()[0]
+            return {'queued':queued,'applied':applied,'review':review}
+
+    def apply_pending_carries(self,record,frame,name,claim):
+        """Apply queued edits after the target reviewer has acquired its frame lock."""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE');self.check_claim(db,record,name,claim,frame)
+            return self._apply_carries(db,record,frame,name)
+
+    def pending_carries(self,record,frame):
+        with self.connect() as db:
+            return [json.loads(r['data']) for r in db.execute(
+                'SELECT data FROM box_propagations WHERE record=? AND target_frame=? ORDER BY created_at',(record,frame))]
 
     def snapshot(self,record):
         with self.connect() as db:

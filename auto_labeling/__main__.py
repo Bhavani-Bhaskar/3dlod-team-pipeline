@@ -154,6 +154,13 @@ def main():
     te.add_argument('--cache', type=Path, default=Path('outputs/team'))
     te.add_argument('--record', required=True)
     te.add_argument('--destination', required=True, type=Path)
+    dataset = commands.add_parser('team-box-dataset', help='Export one pandas-ready CSV row per saved box')
+    dataset.add_argument('--cache', type=Path, default=Path('outputs/team'))
+    dataset.add_argument('--destination', required=True, type=Path)
+    fit_all = commands.add_parser('team-fit-all-boxes', help='Safely fit every retained review box to nearby object points')
+    fit_all.add_argument('--cache', type=Path, default=Path('outputs/team'))
+    fit_all.add_argument('--recovery-directory', required=True, type=Path)
+    fit_all.add_argument('--apply', action='store_true')
     package = commands.add_parser('team-worker-package')
     package.add_argument('--worker', required=True)
     package.add_argument('--recording', action='append', required=True, help='Exact MCAP filename; repeat for each assignment')
@@ -210,6 +217,22 @@ def main():
     elif args.command == 'team-export':
         from .team import export_team
         export_team(args.cache,args.record,args.destination)
+    elif args.command == 'team-box-dataset':
+        from .analysis_export import export_box_dataset
+        def report(done,total,boxes):print(f'Analysed {done}/{total} reviewed frames · {boxes} boxes',flush=True)
+        print(json.dumps(export_box_dataset(args.cache,args.destination,report),indent=2))
+    elif args.command == 'team-fit-all-boxes':
+        from .bulk_fit import apply_plan,backup_database,create_plan
+        stamp=time.strftime('%Y%m%d-%H%M%S');recovery=args.recovery_directory/stamp
+        plan=recovery/'bulk_fit_plan.jsonl'
+        def planning(done,total,stats):print(f'Planned {done}/{total} frames · {stats["changed_boxes"]} boxes need fitting',flush=True)
+        result=create_plan(args.cache,plan,progress=planning)
+        if args.apply:
+            backup=backup_database(args.cache/'team.sqlite3',recovery/'team-before.sqlite3')
+            def applying(done,total,synced):print(f'Applied {done}/{total} changed frames · {synced} KITTI frames refreshed',flush=True)
+            result['backup']=str(backup);result['applied']=apply_plan(args.cache,plan,applying)
+        else:result['note']='Dry run only; repeat with --apply to update reviews and KITTI labels.'
+        print(json.dumps(result,indent=2))
     elif args.command == 'inspect':
         print(json.dumps(inspect_mcap(args.mcap), indent=2))
     elif args.command == 'run':

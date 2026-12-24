@@ -16,6 +16,8 @@ from .geometry import propose
 from .mcap_io import pointcloud_array
 from .kitti import image_png, label_line
 from .poses import PoseBuffer
+from .preprocessing import (recording_key, source_identity, topic_inventory,
+                            validate_selection, prepare_recording)
 
 CLOUD = '/point_cloud_raw'
 IMAGE = '/zed2i/zed_node/left/image_rect_color'
@@ -81,15 +83,154 @@ class LazyCatalog:
         self.cfg=json.loads(Path(config).read_text());validate_config(self.cfg)
         self.cache.mkdir(parents=True,exist_ok=True)
         self.detector=detector;self.locks={};self.guard=threading.Lock()
-        # Startup reads names/stat only: no MCAP data or proposals.
-        available={p.name:p for p in sorted(self.directory.glob('*.mcap')) if not excluded(p)}
+        self.include_names=None if include_names is None else [Path(name).name for name in include_names]
+        # Startup checks names and MCAP footers only: no sensor payload decoding.
+        discovered=[p for p in self._discover_sources() if not excluded(p)]
         if include_names is not None:
-            requested=[Path(name).name for name in include_names]
+            requested=self.include_names
+            available={}
+            for path in discovered:available.setdefault(path.name,path)
             missing=[name for name in requested if name not in available]
             if missing:raise FileNotFoundError('Assigned MCAP files not found in data folder: '+', '.join(missing))
             paths=[available[name] for name in requested]
-        else:paths=list(available.values())
-        self.sources={hashlib.sha256(p.name.encode()).hexdigest()[:16]:p for p in paths}
+        else:paths=discovered
+        self.sources={self._key_for(p):p for p in paths}
+        self.inventories={};self.discovery_errors={}
+        # Every server start checks the MCAP summaries. This is footer-only and
+        # never decodes LiDAR/image payloads or creates duplicate frame files.
+        for key,path in self.sources.items():
+            try:self.inventories[key]=topic_inventory(path)
+            except Exception as error:self.discovery_errors[key]=str(error)
+
+    def _discover_sources(self):
+        """Return root MCAPs and MCAPs directly inside each dataset folder.
+
+        Root files remain supported for existing installations. Dataset folders
+        are deliberately one level deep so a folder name maps unambiguously to
+        the workspace card shown in the browser.
+        """
+        paths=list(self.directory.glob('*.mcap'))
+        for folder in sorted((p for p in self.directory.iterdir() if p.is_dir() and not p.name.startswith('.')),key=lambda p:p.name.lower()):
+            paths.extend(folder.glob('*.mcap'))
+        return sorted(paths,key=lambda p:(p.parent != self.directory,p.parent.name.lower(),p.name.lower()))
+
+    def _key_for(self,path):
+        if path.parent == self.directory:
+            return recording_key(path)
+        # Keep direct-root IDs compatible with existing caches while making
+        # duplicate filenames in different dataset folders independent.
+        relative=path.relative_to(self.directory).as_posix()
+        return hashlib.sha256(relative.encode()).hexdigest()[:16]
+
+    def dataset_names(self):
+        """Original names of dataset folders, plus a legacy root bucket."""
+        folders=[p.name for p in sorted((p for p in self.directory.iterdir() if p.is_dir() and not p.name.startswith('.')),key=lambda p:p.name.lower())]
+        if any(p.parent == self.directory for p in self.sources.values()):
+            folders.insert(0,self.directory.name)
+        return folders
+
+    def dataset_for(self,key):
+        path=self.sources[key]
+        return path.parent.name if path.parent != self.directory else self.directory.name
+
+    def dataset_summary(self):
+        summaries={name:{'name':name,'recordings':0,'topic_state':self.dataset_topics(name)['state']} for name in self.dataset_names()}
+        for key,path in self.sources.items():
+            name=self.dataset_for(key)
+            summaries.setdefault(name,{'name':name,'recordings':0,'topic_state':'needs_topics'})['recordings']+=1
+        return [summaries[name] for name in summaries]
+
+    def _dataset_config_path(self,name):
+        key=hashlib.sha256(name.encode()).hexdigest()[:24]
+        return self.cache/'datasets'/f'{key}.json'
+
+    def _dataset_keys(self,name):
+        return [key for key in self.sources if self.dataset_for(key)==name]
+
+    def _topic(self,items,schema,preferred=()):
+        by_name={item['topic']:item for item in items if item['schema']==schema and item['encoding']=='cdr'}
+        for topic in preferred:
+            if topic in by_name:return topic
+        return next(iter(by_name),None)
+
+    def dataset_topics(self,name):
+        """Aggregate ROS topics for one folder and return its saved preference."""
+        keys=self._dataset_keys(name)
+        merged={}
+        for key in keys:
+            for item in self.inventories.get(key,[]):
+                current=merged.setdefault(item['topic'],dict(item));current['messages']=current.get('messages',0)+item.get('messages',0)
+        config_path=self._dataset_config_path(name)
+        selected=json.loads(config_path.read_text()) if config_path.exists() else None
+        state='configured' if selected else ('empty' if not keys else 'needs_topics')
+        return {'name':name,'state':state,'recordings':len(keys),'topics':sorted(merged.values(),key=lambda item:item['topic']),
+                'selected_topics':(selected or {}).get('topics')}
+
+    def configure_dataset(self,name,selection):
+        """Save folder-level choices and create safe per-recording selections."""
+        keys=self._dataset_keys(name)
+        if not keys:raise ValueError('This dataset folder contains no readable MCAP recordings')
+        if not isinstance(selection,dict) or not isinstance(selection.get('lidar'),str) or not selection['lidar']:
+            raise ValueError('Select a LiDAR point cloud topic')
+        image=selection.get('image') or None
+        all_selected={'lidar':selection['lidar']}
+        if image:all_selected['image']=image
+        prepared=[]
+        for key in keys:
+            inventory=self.inventories.get(key,[])
+            by_name={item['topic']:item for item in inventory}
+            try:
+                if all_selected['lidar'] not in by_name:raise ValueError(f'LiDAR topic {all_selected["lidar"]} is not present in {self.sources[key].name}')
+                if by_name[all_selected['lidar']]['schema']!='sensor_msgs/msg/PointCloud2':raise ValueError(f'{all_selected["lidar"]} is not a LiDAR PointCloud2 topic')
+                if image and (image not in by_name or by_name[image]['schema']!='sensor_msgs/msg/Image'):
+                    raise ValueError(f'Image topic {image} is not present in {self.sources[key].name}')
+            except KeyError:
+                raise ValueError(f'Topic inventory is unavailable for {self.sources[key].name}')
+            selected=dict(all_selected)
+            if image:
+                prefix=image.rsplit('/',1)[0] if '/' in image else ''
+                info=self._topic(inventory,'sensor_msgs/msg/CameraInfo',((prefix+'/camera_info') if prefix else '', '/zed2i/zed_node/left/camera_info'))
+                if info:selected['camera_info']=info
+            tf=self._topic(inventory,'tf2_msgs/msg/TFMessage',('/tf',))
+            tf_static=self._topic(inventory,'tf2_msgs/msg/TFMessage',('/tf_static',))
+            if tf and tf_static and tf!=tf_static:
+                selected.update(tf=tf,tf_static=tf_static)
+            selected=validate_selection(inventory,selected)
+            with self.lock(key):
+                state=self.preparation_state(key)
+                if state['state'] in ('ready','processing','indexing'):
+                    raise ValueError('This dataset already has prepared frames; create a new dataset folder to change topics safely')
+            prepared.append((key,selected))
+        for key,selected in prepared:
+            with self.lock(key):
+                root=self.root(key);root.mkdir(parents=True,exist_ok=True)
+                identity=source_identity(self.sources[key])
+                write_json(root/'topic_selection.json',{'identity':identity,'topics':selected})
+                write_json(root/'preparation_status.json',{'state':'queued','identity':identity,'topics':selected,'processed':0,'skipped':0})
+        config_path=self._dataset_config_path(name);config_path.parent.mkdir(parents=True,exist_ok=True)
+        write_json(config_path,{'name':name,'topics':all_selected,'updated_at':time.time()})
+        return {'name':name,'topics':all_selected,'recordings':len(keys)}
+
+    def rescan(self):
+        """Discover files added while the server is running without changing existing IDs."""
+        discovered=[p for p in self._discover_sources() if not excluded(p)]
+        if self.include_names is not None:
+            available={}
+            for path in discovered:available.setdefault(path.name,path)
+            paths=[available[name] for name in self.include_names if name in available]
+        else:paths=discovered
+        added=[]
+        for path in paths:
+            key=self._key_for(path)
+            if key in self.sources:continue
+            try:inventory,error=topic_inventory(path),None
+            except Exception as exc:inventory,error=[],str(exc)
+            with self.guard:
+                if key in self.sources:continue
+                self.sources[key]=path;self.inventories[key]=inventory
+                if error:self.discovery_errors[key]=error
+                added.append(key)
+        return added
 
     def lock(self,key):
         with self.guard:return self.locks.setdefault(key,threading.RLock())
@@ -105,12 +246,13 @@ class LazyCatalog:
             if not hasattr(self,'counts'):self.counts={}
             if key in self.counts and self.counts[key][0]==identity:return self.counts[key][1]
             index=self.root(key)/'index.json'
-            if index.exists():total=len(json.loads(index.read_text())['cloud'])
+            manifest=self.root(key)/'manifest.json'
+            if manifest.exists():total=len(json.loads(manifest.read_text()).get('frames',[]))
+            elif index.exists():
+                indexed=json.loads(index.read_text());total=len(indexed.get('cloud',indexed.get('frames',[])))
             else:
-                try:
-                    with source.open('rb') as stream:summary=make_reader(stream).get_summary()
-                    total=sum(summary.statistics.channel_message_counts.get(c.id,0) for c in summary.channels.values() if c.topic==CLOUD) if summary and summary.statistics else None
-                except Exception:total=None
+                candidates=[item['messages'] for item in self.inventories.get(key,[]) if item['schema']=='sensor_msgs/msg/PointCloud2']
+                total=candidates[0] if len(candidates)==1 else None
             self.counts[key]=(identity,total)
             return total
 
@@ -118,11 +260,73 @@ class LazyCatalog:
         p=self.sources[key];s=p.stat()
         return dict(size=s.st_size,mtime_ns=s.st_mtime_ns,config=self.cfg,detector=bool(self.detector))
 
+    def preparation_state(self,key):
+        root=self.root(key);source=self.sources[key]
+        manifest_path=root/'manifest.json'
+        if manifest_path.exists():
+            manifest=json.loads(manifest_path.read_text())
+            if manifest.get('frames') and manifest.get('version',0)<3:
+                return {'state':'ready','legacy':True,'processed':len(manifest['frames'])}
+            if manifest.get('state')=='complete':
+                if manifest.get('source_identity')!=source_identity(source):
+                    return {'state':'source_changed','error':'MCAP file changed after preparation; existing reviews are protected'}
+                return {'state':'ready','processed':len(manifest.get('frames',[])),
+                        'skipped':manifest.get('skipped_frames',0)}
+        if key in self.discovery_errors:
+            return {'state':'invalid_mcap','error':self.discovery_errors[key]}
+        selection_path=root/'topic_selection.json'
+        if not selection_path.exists():return {'state':'needs_topics'}
+        selection=json.loads(selection_path.read_text())
+        if selection.get('identity')!=source_identity(source):
+            return {'state':'source_changed','error':'MCAP file changed after topic selection; existing data was not overwritten'}
+        status_path=root/'preparation_status.json'
+        if status_path.exists():return json.loads(status_path.read_text())
+        return {'state':'queued','topics':selection['topics']}
+
+    def describe(self,key):
+        source=self.sources[key];state=self.preparation_state(key)
+        selection_path=self.root(key)/'topic_selection.json'
+        selected=json.loads(selection_path.read_text()).get('topics') if selection_path.exists() else None
+        # preparation_status.json intentionally repeats the source identity and
+        # selected topics. Do not expand those fields over the recording
+        # description: Python raises TypeError for duplicate keyword names,
+        # which used to turn a successful topic save into a 400 on the next
+        # status request.
+        detail=dict(id=key,name=source.name,bytes=source.stat().st_size,
+                    identity=source_identity(source),topics=self.inventories.get(key,[]),
+                    selected_topics=selected)
+        detail.update({name:value for name,value in state.items()
+                       if name not in ('identity','topics')})
+        return detail
+
+    def configure(self,key,selection):
+        with self.lock(key):
+            state=self.preparation_state(key)
+            if state['state']=='ready':raise ValueError('Recording is already prepared; topic selection is locked')
+            if state['state']=='source_changed':raise ValueError(state['error'])
+            topics=validate_selection(self.inventories.get(key,[]),selection)
+            root=self.root(key);root.mkdir(parents=True,exist_ok=True)
+            write_json(root/'topic_selection.json',{'identity':source_identity(self.sources[key]),'topics':topics})
+            write_json(root/'preparation_status.json',{'state':'queued','identity':source_identity(self.sources[key]),'topics':topics,'processed':0,'skipped':0})
+            return topics
+
+    def prepare(self,key):
+        with self.lock(key):
+            selection_path=self.root(key)/'topic_selection.json'
+            if not selection_path.exists():raise ValueError('Select topics before preparing this recording')
+            selected=json.loads(selection_path.read_text())
+            return prepare_recording(self.root(key),self.sources[key],self.cfg,selected['topics'],self.detector)
+
+    def configured_pending(self):
+        return [key for key in self.sources if (self.root(key)/'topic_selection.json').exists()
+                and self.preparation_state(key)['state'] not in ('ready','source_changed')]
+
     def index(self,key):
         with self.lock(key):
             root=self.root(key);index_path=root/'index.json'
             if index_path.exists():
                 result=json.loads(index_path.read_text())
+                if 'frames' in result:return result
                 if result['identity']!=self.identity(key):
                     raise ValueError('Source/configuration changed. Use a new cache directory to preserve existing reviews.')
                 return result
@@ -149,10 +353,11 @@ class LazyCatalog:
 
     def frame(self,key,number):
         with self.lock(key):
-            idx=self.index(key);root=self.root(key)
-            if not 0<=number<len(idx['cloud']):raise ValueError('Frame index out of range')
-            stem=f'{number:06d}';proposal=root/'proposals'/f'{stem}.json'
+            root=self.root(key);stem=f'{number:06d}';proposal=root/'proposals'/f'{stem}.json'
             if proposal.exists():return json.loads(proposal.read_text())
+            idx=self.index(key)
+            if 'frames' in idx:raise ValueError('Prepared frame proposal is missing; recording is incomplete')
+            if not 0<=number<len(idx['cloud']):raise ValueError('Frame index out of range')
             started=time.monotonic();entry=idx['cloud'][number];source=self.sources[key]
             msg=decode_at(source,CLOUD,entry);points,names=pointcloud_array(msg)
             p,boxes,stats=propose(points,self.cfg)

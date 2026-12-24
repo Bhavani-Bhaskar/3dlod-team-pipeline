@@ -6,20 +6,21 @@ from scipy.spatial.transform import Rotation, Slerp
 
 
 class PoseBuffer:
-    def __init__(self, path, world_frame='odom', tolerance=0.2):
+    def __init__(self, path, world_frame='odom', tolerance=0.2,
+                 tf_topic='/tf', tf_static_topic='/tf_static'):
         from mcap.reader import make_reader
         from mcap_ros2.decoder import DecoderFactory
         self.world, self.tolerance = world_frame, tolerance * 1e9
         self.static, records = {}, defaultdict(dict)
         with open(path, 'rb') as stream:
-            for _, channel, record, msg in make_reader(stream, decoder_factories=[DecoderFactory()]).iter_decoded_messages(topics=['/tf', '/tf_static']):
+            for _, channel, record, msg in make_reader(stream, decoder_factories=[DecoderFactory()]).iter_decoded_messages(topics=[tf_topic, tf_static_topic]):
                 for tf in msg.transforms:
                     key = (tf.header.frame_id.lstrip('/'), tf.child_frame_id.lstrip('/'))
                     tr, q = tf.transform.translation, tf.transform.rotation
                     matrix = np.eye(4)
                     matrix[:3,:3] = Rotation.from_quat([q.x,q.y,q.z,q.w]).as_matrix()
                     matrix[:3,3] = [tr.x,tr.y,tr.z]
-                    if channel.topic == '/tf_static':
+                    if channel.topic == tf_static_topic:
                         self.static[key] = matrix
                     else:
                         stamp = int(tf.header.stamp.sec)*10**9 + int(tf.header.stamp.nanosec)

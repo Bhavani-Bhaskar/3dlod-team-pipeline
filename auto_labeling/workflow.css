@@ -1,0 +1,37 @@
+:root{--surface:#142531;--edge:#315267;--accent:#75e0b2;--text:#e8f1f5;--muted:#a9bfcb}
+body{font-size:16px}
+.app-header{height:auto;min-height:70px;flex-wrap:wrap}
+#treeAudit,#treeStructure,#treeGallery,#parameterControl{display:none!important}
+.workflow-nav{display:flex;gap:5px;padding:10px 22px;overflow-x:auto;background:#10202b;border-bottom:1px solid var(--edge);scrollbar-width:thin}
+.workflow-nav[hidden],.workflow-stage[hidden]{display:none!important}
+.workflow-nav button{white-space:nowrap;min-height:40px;padding:8px 12px;background:transparent;border:1px solid transparent;border-radius:9px;color:var(--muted);font-size:14px}
+.workflow-nav button:hover{border-color:var(--edge);color:var(--text)}
+.workflow-nav button.active{background:#1c3c45;border-color:#35846e;color:var(--accent);font-weight:650}
+.workflow-stage{min-height:calc(100vh - 150px);padding:40px 24px 72px;background:radial-gradient(circle at 10% 0,#183a48,#0d141b 50%)}
+.workflow-inner{max-width:1150px;margin:0 auto}
+.workflow-stage h2{font-size:clamp(28px,3.4vw,44px);letter-spacing:-.035em;margin:8px 0 10px;line-height:1.1}
+.workflow-stage h3{font-size:19px;margin:0 0 12px}
+.workflow-intro{color:var(--muted);line-height:1.6;max-width:780px;margin:0 0 26px}
+.workflow-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:16px}
+.workflow-panel{background:linear-gradient(150deg,#192d3a,#11212c);border:1px solid var(--edge);border-radius:15px;padding:20px;min-width:0}
+.workflow-panel p{color:var(--muted);line-height:1.55}
+.workflow-panel strong{color:var(--text)}
+.workflow-panel .metric{display:block;font-size:28px;font-weight:700;color:var(--accent);margin:5px 0}
+.workflow-panel button,.workflow-panel a{display:inline-block;margin:8px 8px 0 0;padding:10px 14px;text-decoration:none;border-radius:8px;font:inherit}
+.workflow-panel a{background:#1c2b38;border:1px solid #4a6173;color:var(--text)}
+.workflow-panel a:hover{background:#294154}
+.workflow-action{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:16px 0 24px}
+.workflow-action button{padding:10px 15px;border-radius:8px}
+.workflow-note{border:1px solid #6a593a;background:#3d3223;color:#f4d59e;padding:14px 16px;border-radius:10px;line-height:1.5;margin:18px 0}
+.workflow-good{border-color:#26785f;background:#17382f;color:#9ce6cb}
+.workflow-list{list-style:none;padding:0;margin:0}
+.workflow-list li{display:flex;justify-content:space-between;gap:16px;align-items:center;border-top:1px solid var(--edge);padding:12px 0;overflow-wrap:anywhere}
+.workflow-list li:first-child{border-top:0}
+.workflow-stage details{margin:20px 0;border:1px solid var(--edge);border-radius:11px;padding:14px 16px;background:#10202b}
+.workflow-stage summary{cursor:pointer;color:var(--accent);font-weight:600}
+.workflow-stage details p,.workflow-stage details li{color:var(--muted);line-height:1.55}
+.workflow-stage input[type=number]{width:100px;margin:0}
+.workflow-stage select{max-width:none}
+.workflow-stage .workflow-message{min-height:24px;color:#f4d59e;margin:14px 0}
+#workspace{height:calc(100vh - 150px)}
+@media(max-width:750px){.workflow-stage{padding:26px 16px 56px}.workflow-nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:8px 12px;overflow:visible}.workflow-nav button{font-size:13px;padding:8px 3px;white-space:normal}.workflow-list li{display:block}}

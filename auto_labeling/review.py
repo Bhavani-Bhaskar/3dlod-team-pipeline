@@ -74,6 +74,8 @@ def validate_review(review, proposal, classes):
             raise ValueError('Invalid review status')
         if box.get('class') not in ['unknown'] + classes:
             raise ValueError('Invalid class')
+        if 'propagate_to_next' in box and type(box['propagate_to_next']) is not bool:
+            raise TypeError('propagate_to_next must be a boolean')
         if box['status'] == 'accepted' and box['class'] == 'unknown':
             raise ValueError('Assign a class before accepting a box')
         if review['review_complete'] and box['status'] == 'pending':

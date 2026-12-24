@@ -33,7 +33,7 @@ class TeamTests(unittest.TestCase):
             def frame(k,n):
                 np.savez_compressed(cat.root(k)/'points/000000.npz',points=np.zeros((2,4)))
                 write_json(cat.root(k)/'proposals/000000.json',{'frame':'000000','objects':[{'id':'box-0','center':[2,0,1],'dimensions':[.6,.4,1.6],'yaw':0,'class':'Pedestrian','status':'pending'}],'review_complete':False})
-            with patch.object(cat,'index',side_effect=index),patch.object(cat,'frame',side_effect=frame),TestClient(app) as client:
+            with patch.object(cat,'preparation_state',return_value={'state':'ready'}),patch.object(cat,'index',side_effect=index),patch.object(cat,'frame',side_effect=frame),TestClient(app) as client:
                 a={'Authorization':'Bearer '+client.post('/api/login',json={'username':'alice','password':'a-long-test-password'}).json()['token']}
                 b={'Authorization':'Bearer '+client.post('/api/login',json={'username':'bob','password':'a-long-test-password'}).json()['token']}
                 url=f'/api/recordings/{key}'
@@ -84,6 +84,33 @@ class TeamTests(unittest.TestCase):
             self.assertFalse(store.read('one','000000')[0]['review_complete'])
             with store.connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM audit').fetchone()[0],1)
 
+    def test_propagation_waits_for_locked_target_then_reopens_it(self):
+        with TemporaryDirectory() as tmp:
+            store=TeamStore(Path(tmp)/'team.sqlite3')
+            source_box={'id':'manual-1','class':'Pedestrian','status':'accepted','center':[4,0,1],
+                        'dimensions':[.6,.4,1.7],'yaw':0,'flags':['human_drawn']}
+            target_box={**source_box,'center':[3,0,1],'flags':['human_propagated']}
+            source_claim=store.claim('one','alice','000250')
+            source=store.save('one','000250','alice',source_claim['token'],0,
+                              {'frame':'000250','review_complete':True,'objects':[source_box]})
+            store.lease('one','alice',source_claim['token'],True)
+            target_claim=store.claim('one','bob','000251')
+            store.save('one','000251','bob',target_claim['token'],0,
+                       {'frame':'000251','review_complete':True,'objects':[target_box]})
+            from auto_labeling.box_carry import carry_actions
+            queued=store.queue_carries('one','000250','000251',carry_actions(source),'alice')
+            self.assertEqual(queued['queued'],1)
+            self.assertFalse(store.progress('one')['000251'])
+            self.assertTrue(store.read('one','000251')[0]['review_complete'])
+            store.lease('one','bob',target_claim['token'],True)
+            new_claim=store.claim('one','carol','000251')
+            _,changed=store.apply_pending_carries('one','000251','carol',new_claim['token'])
+            self.assertEqual(changed,1)
+            reopened,_=store.read('one','000251')
+            self.assertFalse(reopened['review_complete'])
+            self.assertEqual(reopened['objects'][0]['center'][0],4)
+            self.assertEqual(reopened['objects'][0]['status'],'pending')
+
     def test_auth_and_catalog_do_not_decode_or_generate(self):
         with TemporaryDirectory() as tmp:
             root=Path(tmp);data=root/'data';data.mkdir()
@@ -101,6 +128,25 @@ class TeamTests(unittest.TestCase):
                     self.assertEqual(len(response.json()['recordings']),2)
                     self.assertFalse((root/'cache/records').exists())
                     self.assertEqual(client.get('/api/recordings/no-such-recording',headers=headers).status_code,404)
+
+    def test_describe_does_not_duplicate_preparation_fields(self):
+        with TemporaryDirectory() as tmp:
+            source=Path(tmp)/'recording.mcap';source.touch()
+            catalog=LazyCatalog.__new__(LazyCatalog)
+            catalog.sources={'record':source}
+            catalog.inventories={'record':[]}
+            with patch.object(catalog,'root',return_value=Path(tmp)/'record'), \
+                    patch.object(catalog,'preparation_state',return_value={
+                        'state':'queued',
+                        'identity':{'name':'recording.mcap','size':0,'mtime_ns':0},
+                        'topics':{'lidar':'/point_cloud_raw'},
+                        'processed':0,
+                    }):
+                detail=catalog.describe('record')
+            self.assertEqual(detail['state'],'queued')
+            self.assertEqual(detail['topics'],[])
+            self.assertEqual(detail['processed'],0)
+            self.assertEqual(detail['identity']['name'],'recording.mcap')
 
     def test_timestamp_matching_and_endian(self):
         self.assertEqual(header_stamp(b'\x00\x01\x00\x00'+struct.pack('<iI',12,345),0),12000000345)
@@ -143,19 +189,23 @@ class TeamTests(unittest.TestCase):
                 self.assertEqual(client.post('/api/setup',json={**body,'key':'bad'}).status_code,400)
                 self.assertEqual(client.post('/api/setup',json=body).status_code,200)
                 self.assertEqual(client.post('/api/setup',json=body).status_code,409)
+                self.assertEqual(client.post('/api/register',json={'username':'self-registered','password':'long-self-password'}).status_code,200)
+                self.assertEqual(client.post('/api/login',json={'username':'self-registered','password':'long-self-password'}).status_code,200)
                 token=client.post('/api/login',json=body).json()['token'];h={'Authorization':'Bearer '+token}
                 self.assertEqual(client.post('/api/users',headers=h,json={'username':'alice','password':'long-user-password'}).status_code,200)
                 a={'Authorization':'Bearer '+client.post('/api/login',json={'username':'alice','password':'long-user-password'}).json()['token']}
                 self.assertEqual(client.get('/api/users',headers=a).status_code,403)
                 self.assertEqual(client.get('/admin',headers=a).status_code,403)
                 self.assertEqual(client.get('/team-progress',headers=a).status_code,200)
-                self.assertEqual(client.get('/create-users',headers=a).status_code,200)
-                created=client.post('/api/users/bulk',headers=a,json={'accounts':[
+                self.assertEqual(client.get('/create-users',headers=a).status_code,403)
+                self.assertEqual(client.post('/api/users/bulk',headers=a,json={'accounts':[
+                    {'username':'reviewer-cannot-create','password':'long-user-password'}]}).status_code,403)
+                created=client.post('/api/users/bulk',headers=h,json={'accounts':[
                     {'username':'bob','password':'long-user-password'},
                     {'username':'carol','password':'another-long-password'}]})
                 self.assertEqual(created.status_code,200)
                 self.assertEqual(created.json()['created'],['bob','carol'])
-                duplicate=client.post('/api/users/bulk',headers=a,json={'accounts':[
+                duplicate=client.post('/api/users/bulk',headers=h,json={'accounts':[
                     {'username':'dave','password':'long-user-password'},
                     {'username':'bob','password':'long-user-password'}]})
                 self.assertEqual(duplicate.status_code,409)
@@ -226,11 +276,12 @@ class TeamTests(unittest.TestCase):
 
     def test_deleted_proposal_can_complete_and_is_audited(self):
         from auto_labeling.review import validate_review
-        box={'id':'b','class':'Trees','status':'deleted','center':[0,0,1],'dimensions':[1,1,2],'yaw':0}
+        box={'id':'b','class':'Trees','status':'deleted','center':[0,0,1],'dimensions':[1,1,2],'yaw':0,'proposal_mode_previous_status':'accepted'}
         proposal={'frame':'000000','objects':[box]}
         result=validate_review(dict(proposal,review_complete=True),proposal,['Pedestrian','Car','Bikes','Trees'])
         self.assertTrue(result['review_complete'])
         self.assertEqual(result['objects'][0]['status'],'deleted')
+        self.assertEqual(result['objects'][0]['proposal_mode_previous_status'],'accepted')
 
     def test_immediate_kitti_files_and_deleted_box(self):
         import numpy as np
@@ -263,3 +314,89 @@ class TeamTests(unittest.TestCase):
         self.assertEqual(box['dimensions'],[.6,.4,1.5])
         box['center'][2]=2
         self.assertFalse(apply_ground_completion(box));self.assertEqual(box['center'][2],2)
+
+    def test_point_fit_expands_slightly_without_ground_or_neighbour(self):
+        import numpy as np
+        from auto_labeling.geometry import fit_box_to_object_points
+        selected={'id':'a','class':'Pedestrian','status':'accepted','center':[0,0,1],
+                  'dimensions':[.6,.5,1.6],'yaw':0}
+        neighbour={'id':'b','class':'Pedestrian','status':'accepted','center':[.72,0,1],
+                   'dimensions':[.6,.5,1.6],'yaw':0}
+        body=np.array([[x,y,z] for x in [-.2,0,.2] for y in [-.15,0,.15]
+                       for z in [.3,.55,.8,1.05,1.3,1.55,1.75]])
+        head=np.array([[x,y,z] for x in [-.12,0,.12] for y in [-.1,0,.1] for z in [1.88,1.96]])
+        nearby=np.array([[.44,y,z] for y in [-.1,0,.1] for z in [.5,.9,1.3]])
+        ground=np.array([[x,y,0] for x in [-.4,0,.4] for y in [-.3,0,.3]])
+        result=fit_box_to_object_points(np.vstack([body,head,nearby,ground]),selected,[selected,neighbour],[0,0,1,0])
+        self.assertTrue(result['changed'])
+        self.assertGreater(result['dimensions'][2],1.6)
+        self.assertLessEqual(result['dimensions'][2],2.04)
+        self.assertLessEqual(result['dimensions'][0],.96)
+        self.assertGreater(result['support_points'],len(body))
+
+    def test_point_fit_never_shrinks_an_existing_oversized_dimension(self):
+        import numpy as np
+        from auto_labeling.geometry import fit_box_to_object_points
+        box={'id':'a','class':'Pedestrian','status':'accepted','center':[0,0,1],
+             'dimensions':[2.0,.5,1.6],'yaw':0}
+        body=np.array([[x,y,z] for x in [-.8,0,.8] for y in [-.15,0,.15]
+                       for z in [.3,.55,.8,1.05,1.3,1.55,1.75,1.9]])
+        result=fit_box_to_object_points(body,box,[],[0,0,1,0])
+        self.assertTrue(result['changed'])
+        self.assertEqual(result['dimensions'][0],2.0)
+        self.assertGreater(result['dimensions'][2],1.6)
+
+    def test_analysis_csv_has_one_row_per_saved_box_and_point_count(self):
+        import csv
+        import numpy as np
+        from auto_labeling.analysis_export import export_box_dataset
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp);cache=root/'cache';record='abc123';record_root=cache/'records'/record
+            (record_root/'training/velodyne').mkdir(parents=True);(record_root/'proposals').mkdir()
+            (record_root/'manifest.json').write_text(json.dumps({'source':'/data/sample.mcap'}))
+            np.array([[0,0,1,1],[.1,0,1.2,1],[0,0,0,1]],dtype='<f4').tofile(record_root/'training/velodyne/000007.bin')
+            (record_root/'proposals/000007.json').write_text(json.dumps({'stats':{'ground_plane':[0,0,1,0]}}))
+            store=TeamStore(cache/'team.sqlite3');claim=store.claim(record,'alice','000007')
+            box={'id':'manual-1','class':'Pedestrian','status':'accepted','center':[0,0,1],
+                 'dimensions':[1,1,2],'yaw':0,'flags':['human_drawn']}
+            rejected={**box,'id':'manual-2','status':'rejected'}
+            store.save(record,'000007','alice',claim['token'],0,
+                       {'frame':'000007','review_complete':True,'objects':[box,rejected]})
+            result=export_box_dataset(cache,root/'analysis')
+            self.assertEqual(result['boxes'],1)
+            with open(result['path'],newline='') as handle:rows=list(csv.DictReader(handle))
+            self.assertEqual(rows[0]['recording_name'],'sample.mcap')
+            self.assertEqual(rows[0]['frame_number'],'7')
+            self.assertEqual(rows[0]['box_id'],'manual-1')
+            self.assertEqual(rows[0]['num_points'],'2')
+
+    def test_bulk_fit_updates_retained_boxes_and_preserves_deleted_boxes(self):
+        import numpy as np
+        from auto_labeling.bulk_fit import apply_plan, backup_database, create_plan
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp);cache=root/'cache';record='abc123';record_root=cache/'records'/record
+            for sub in ['points','proposals','reviews']:(record_root/sub).mkdir(parents=True,exist_ok=True)
+            body=np.array([[x,y,z] for x in [-.2,0,.2] for y in [-.15,0,.15]
+                           for z in [.3,.55,.8,1.05,1.3,1.55,1.75]])
+            head=np.array([[x,y,z] for x in [-.12,0,.12] for y in [-.1,0,.1] for z in [1.88,1.96]])
+            np.savez(record_root/'points/000007.npz',points=np.vstack([body,head]))
+            (record_root/'proposals/000007.json').write_text(json.dumps({'stats':{'ground_plane':[0,0,1,0]}}))
+            accepted={'id':'a','class':'Pedestrian','status':'accepted','center':[0,0,1],
+                      'dimensions':[.6,.5,1.6],'yaw':0,'flags':[]}
+            deleted={**accepted,'id':'d','status':'deleted','center':[3,0,1]}
+            store=TeamStore(cache/'team.sqlite3');claim=store.claim(record,'alice','000007')
+            store.save(record,'000007','alice',claim['token'],0,
+                       {'frame':'000007','review_complete':True,'objects':[accepted,deleted]})
+            recovery=root/'recovery';result=create_plan(cache,recovery/'plan.jsonl')
+            self.assertEqual(result['changed_boxes'],1)
+            backup_database(cache/'team.sqlite3',recovery/'before.sqlite3')
+            applied=apply_plan(cache,recovery/'plan.jsonl')
+            self.assertEqual(applied['changed_reviews'],1)
+            updated,revision=store.read(record,'000007')
+            self.assertEqual(revision,2)
+            self.assertGreater(updated['objects'][0]['dimensions'][2],1.6)
+            self.assertEqual(updated['objects'][1]['dimensions'],[.6,.5,1.6])
+            self.assertEqual(updated['reviewer'],'bulk-point-fit')
+            self.assertTrue((recovery/'before.sqlite3').exists())
+            second=create_plan(cache,recovery/'second-plan.jsonl')
+            self.assertEqual(second['changed_boxes'],0)

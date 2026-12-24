@@ -1,9 +1,9 @@
 # Using the export with PointPillars
 
-The output is KITTI-style data, not a pretrained-model prediction file. See
-[TRAINING.md](TRAINING.md) for the local PointPillars-style prototype, training
-panel, report format and hardware limits. The notes below still apply when moving
-the dataset to OpenPCDet or another production framework.
+The output is KITTI-style data, not a pretrained-model prediction file. Training
+is maintained separately under `/home/bhaskar/Desktop/3dlod_team_pipeline/training`;
+the annotation website does not start or manage model runs. The notes below still
+apply when moving the dataset to OpenPCDet or another production framework.
 
 ## Data path
 

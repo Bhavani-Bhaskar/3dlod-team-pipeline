@@ -8,6 +8,7 @@ from PIL import Image
 from .__main__ import write_json
 from .poses import PoseBuffer
 from .review import reviewed_frames
+from .storage import load_points
 
 
 def wrap(angle):
@@ -178,10 +179,9 @@ def export_kitti(root,destination,mcap=None,image_topic='/zed2i/zed_node/left/im
     index=[]; outside=0
     for review,asset,transform,lines,metadata in prepared:
         stem=review['frame'];index.append(stem)
-        with np.load(root/'points'/f'{stem}.npz') as data:
-            points=data['points']
-            xyzi=np.zeros((len(points),4),dtype='<f4');xyzi[:,:3]=points[:,:3]
-            if points.shape[1]>3:xyzi[:,3]=np.nan_to_num(points[:,3],nan=0,posinf=0,neginf=0)
+        points=load_points(root,stem)
+        xyzi=np.zeros((len(points),4),dtype='<f4');xyzi[:,:3]=points[:,:3]
+        if points.shape[1]>3:xyzi[:,3]=np.nan_to_num(points[:,3],nan=0,posinf=0,neginf=0)
         xyzi.tofile(destination/'training/velodyne'/f'{stem}.bin')
         (destination/'training/label_2'/f'{stem}.txt').write_text('\n'.join(lines)+ ('\n' if lines else ''))
         (destination/'training/calib'/f'{stem}.txt').write_text(calibration_text(asset['P'],asset['R'],transform))

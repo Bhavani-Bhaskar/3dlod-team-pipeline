@@ -1,1 +1,25 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>3DLOD administrator</title><style>body{max-width:800px;margin:40px auto;background:#0d141b;color:#e4ebf1;font:16px system-ui;padding:20px}input,button,select{padding:10px;margin:6px;background:#1c2b38;color:white;border:1px solid #607588}label{display:block}a{color:#8fe2c7}#message{color:#efcc81}.user{padding:14px;border-bottom:1px solid #435363}</style><a href="/">← Recordings</a><h1>Administrator</h1><p>Create reviewer accounts, reset passwords, disable access, or release abandoned frame locks. Existing passwords cannot be viewed.</p><form id="account"><label>Username<input id="name" required autocomplete="off"></label><label>New password<input id="password" type="password" minlength="12" required autocomplete="new-password"></label><select id="action"><option value="create">Create reviewer</option><option value="reset">Reset password / enable account</option></select><button>Save account</button></form><p id="message" role="status"></p><div id="users"></div><script src="/admin.js"></script></html>
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>3DLOD administrator</title>
+<style>
+body{max-width:1050px;margin:35px auto;background:#0d141b;color:#e4ebf1;font:16px system-ui;padding:20px}input,button,select,.button{padding:9px;margin:5px;background:#1c2b38;color:white;border:1px solid #607588;border-radius:4px}label{display:block}a{color:#8fe2c7}.button{display:inline-block;text-decoration:none}#message,#recordingMessage{color:#efcc81}.user,.recording{padding:14px;border:1px solid #435363;margin:10px 0}.topics{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:6px}.topics select{width:100%;margin-left:0}.ready{color:#8fe2c7}.warning{color:#efcc81}.error{color:#ff9f9f}small{color:#9fb1c0}hr{border:0;border-top:1px solid #435363;margin:28px 0}
+</style>
+<a href="/">← Recordings</a>
+<h1>Administrator</h1>
+<section>
+  <h2>MCAP → KITTI preparation</h2>
+  <p>Topic choices are made once when a reviewer opens a dataset in Workspace. Preparation then runs automatically and is shared by the team.</p>
+  <button id="refreshRecordings">Refresh status</button>
+  <a class="button" href="/api/export/box-dataset">Download accepted boxes CSV</a>
+  <p id="recordingMessage" role="status"></p><div id="recordingList"></div>
+</section>
+<hr>
+<section>
+  <h2>Team accounts</h2>
+  <p>Team members register themselves. Reset a password or remove a member when necessary. Existing passwords cannot be viewed.</p>
+  <form id="account"><label>Username<input id="name" required autocomplete="off"></label><label>New password<input id="password" type="password" minlength="12" required autocomplete="new-password"></label><button>Reset password</button></form>
+  <p id="message" role="status"></p><div id="users"></div>
+</section>
+<hr>
+<section><h2>Team progress</h2><p id="progressMessage" role="status"></p><div id="teamProgressList"></div></section>
+<script src="/admin.js"></script></html>
